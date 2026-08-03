@@ -15,9 +15,53 @@ No Azure app registration needed — authentication uses the Teams mobile app cl
 
 ## Installation
 
+It's recommended to install dependencies into a virtual environment (venv) rather than your system Python.
+
+**1. Create the virtual environment** (run from the `TeamsCLI` directory):
+
+```powershell
+python -m venv venv
+```
+
+**2. Activate it:**
+
+Windows (PowerShell):
+```powershell
+.\venv\Scripts\Activate.ps1
+```
+
+Windows (cmd.exe):
+```cmd
+.\venv\Scripts\activate.bat
+```
+
+macOS / Linux (bash/zsh):
+```bash
+source venv/bin/activate
+```
+
+Your prompt will change to show `(venv)` when active.
+
+> **PowerShell execution policy error?** If `Activate.ps1` is blocked, run this once then retry:
+> ```powershell
+> Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
+> ```
+
+**3. Install dependencies:**
+
 ```powershell
 pip install -r requirements.txt
 ```
+
+**4. Deactivate when done** (from any shell):
+
+```
+deactivate
+```
+
+Next time, just re-run the activate command from step 2 — no need to recreate the venv.
+
+See [`venv.md`](venv.md) for the full walkthrough.
 
 ---
 

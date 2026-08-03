@@ -5,6 +5,7 @@ from rich.console import Console
 from . import auth
 from .graph import GraphClient
 from . import display
+from .format import format_message
 
 console = Console()
 err = Console(stderr=True, style="bold red")
@@ -22,6 +23,27 @@ def _client() -> GraphClient:
 
 def _json_out(data):
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _prepare_send(c: GraphClient, conversation_id: str, text: str):
+    """Resolve @mentions and markdown-lite formatting (**bold**, *italic*,
+    __underline__, ~~strike~~, `code`) into a Teams-ready message body.
+    """
+    unresolved = []
+
+    def resolver(token):
+        resolved = c.resolve_member(conversation_id, token)
+        if not resolved:
+            unresolved.append(token)
+        return resolved
+
+    content, contenttype, messagetype, mentions = format_message(text, mention_resolver=resolver)
+    for token in unresolved:
+        console.print(
+            f"[yellow]Warning: could not resolve @{token} to a unique recent "
+            f"participant — sent as literal text.[/yellow]"
+        )
+    return content, contenttype, messagetype, mentions
 
 
 @click.group()
@@ -146,17 +168,26 @@ def channels_history(team, channel, limit, as_json):
 @click.argument("team")
 @click.argument("channel")
 @click.argument("text")
+@click.option("--reply-to", default=None,
+              help="Message ID to reply into (from 'channels history'), instead of "
+                   "starting a new top-level post.")
 @click.option("--write", is_flag=True, default=False, help="Required to send the message.")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Output as JSON.")
-def channels_send(team, channel, text, write, as_json):
-    """Post TEXT to TEAM / CHANNEL. Requires --write."""
+def channels_send(team, channel, text, reply_to, write, as_json):
+    """Post TEXT to TEAM / CHANNEL. Requires --write.
+
+    TEXT supports **bold**, *italic*, __underline__, ~~strike~~, `code`, and
+    @name mentions (resolved against recent posters in the channel).
+    """
     if not write:
         err.print("This command modifies data. Pass --write to confirm.")
         sys.exit(1)
     c = _client()
     t = c.resolve_team(team)
     ch = c.resolve_channel(t["id"], channel)
-    c.send_channel_message(t["id"], ch["id"], text)
+    content, contenttype, messagetype, mentions = _prepare_send(c, ch["id"], text)
+    c.send_channel_message(t["id"], ch["id"], content, reply_to=reply_to,
+                            contenttype=contenttype, messagetype=messagetype, mentions=mentions)
     if as_json:
         _json_out({"ok": True})
     else:
@@ -191,17 +222,26 @@ def messages_list(team, channel, limit, as_json):
 @click.argument("team")
 @click.argument("channel")
 @click.argument("text")
+@click.option("--reply-to", default=None,
+              help="Message ID to reply into (from 'messages list'), instead of "
+                   "starting a new top-level post.")
 @click.option("--write", is_flag=True, default=False, help="Required to send the message.")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Output as JSON.")
-def messages_send(team, channel, text, write, as_json):
-    """Post TEXT to TEAM / CHANNEL. Requires --write."""
+def messages_send(team, channel, text, reply_to, write, as_json):
+    """Post TEXT to TEAM / CHANNEL. Requires --write.
+
+    TEXT supports **bold**, *italic*, __underline__, ~~strike~~, `code`, and
+    @name mentions (resolved against recent posters in the channel).
+    """
     if not write:
         err.print("This command modifies data. Pass --write to confirm.")
         sys.exit(1)
     c = _client()
     t = c.resolve_team(team)
     ch = c.resolve_channel(t["id"], channel)
-    c.send_channel_message(t["id"], ch["id"], text)
+    content, contenttype, messagetype, mentions = _prepare_send(c, ch["id"], text)
+    c.send_channel_message(t["id"], ch["id"], content, reply_to=reply_to,
+                            contenttype=contenttype, messagetype=messagetype, mentions=mentions)
     if as_json:
         _json_out({"ok": True})
     else:
@@ -247,11 +287,18 @@ def chats_history(chat_id, limit, as_json):
 @click.option("--write", is_flag=True, default=False, help="Required to send the message.")
 @click.option("--json", "as_json", is_flag=True, default=False, help="Output as JSON.")
 def chats_send(chat_id, text, write, as_json):
-    """Send TEXT to CHAT_ID. Requires --write."""
+    """Send TEXT to CHAT_ID. Requires --write.
+
+    TEXT supports **bold**, *italic*, __underline__, ~~strike~~, `code`, and
+    @name mentions (resolved against recent participants in the chat).
+    """
     if not write:
         err.print("This command modifies data. Pass --write to confirm.")
         sys.exit(1)
-    _client().send_chat_message(chat_id, text)
+    c = _client()
+    content, contenttype, messagetype, mentions = _prepare_send(c, chat_id, text)
+    c.send_chat_message(chat_id, content, contenttype=contenttype,
+                         messagetype=messagetype, mentions=mentions)
     if as_json:
         _json_out({"ok": True})
     else:

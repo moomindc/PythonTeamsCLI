@@ -34,13 +34,23 @@ def render_teams(teams: list):
     console.print(t)
 
 
+def _privacy_str(ch: dict) -> str:
+    privacy = ch.get("privacy", "standard")
+    if privacy == "private":
+        return "[yellow]Private[/yellow]"
+    if privacy == "shared":
+        return "[yellow]Shared[/yellow]"
+    return "[dim]No[/dim]"
+
+
 def render_channels(channels: list):
     t = Table(box=box.SIMPLE, show_header=True, header_style="bold")
     t.add_column("Channel", style="bold cyan")
     t.add_column("Type", style="dim", width=8)
+    t.add_column("Private", width=8)
     t.add_column("ID", style="dim")
     for ch in channels:
-        t.add_row(ch["displayName"], ch.get("channelType", ""), ch["id"])
+        t.add_row(ch["displayName"], ch.get("channelType", ""), _privacy_str(ch), ch["id"])
     console.print(t)
 
 
@@ -49,9 +59,11 @@ def render_all_channels(channels: list):
     t.add_column("Team", style="bold magenta", no_wrap=True)
     t.add_column("Channel", style="bold cyan")
     t.add_column("Type", style="dim", width=8)
+    t.add_column("Private", width=8)
     t.add_column("ID", style="dim")
     for ch in channels:
-        t.add_row(ch["teamName"], ch["displayName"], ch.get("channelType", ""), ch["id"])
+        t.add_row(ch["teamName"], ch["displayName"], ch.get("channelType", ""),
+                   _privacy_str(ch), ch["id"])
     console.print(t)
 
 
@@ -63,6 +75,7 @@ def render_messages(messages: list):
     t.add_column("Time", style="dim", width=12, no_wrap=True)
     t.add_column("From", style="bold yellow", width=22, no_wrap=True)
     t.add_column("Message")
+    t.add_column("ID", style="dim", width=16, no_wrap=True)
     for msg in messages:
         sender = (
             ((msg.get("from") or {}).get("user") or {}).get("displayName")
@@ -70,7 +83,7 @@ def render_messages(messages: list):
         )
         body = _strip_html((msg.get("body") or {}).get("content", ""))
         time = _fmt_time(msg.get("createdDateTime", ""))
-        t.add_row(time, sender, body)
+        t.add_row(time, sender, body, msg.get("id", ""))
     console.print(t)
 
 

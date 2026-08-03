@@ -413,6 +413,7 @@ compatible with the display layer:
 
 ```json
 {
+  "id": "1748556234123456",
   "createdDateTime": "2024-06-10T14:30:00.000Z",
   "from": {
     "user": {
@@ -426,7 +427,9 @@ compatible with the display layer:
 ```
 
 This shape mirrors the Microsoft Graph `chatMessage` resource, making it possible to
-switch to Graph later without changing `display.py`.
+switch to Graph later without changing `display.py`. `id` is carried through
+unchanged from the raw message's `id`/`clientmessageid` so it can be passed to
+`--reply-to` (§7).
 
 HTML in `body.content` is stripped by `display.py` using a regex before rendering.
 
@@ -437,7 +440,7 @@ HTML in `body.content` is stripped by `display.py` using a regex before renderin
 Sending to a channel and sending to a chat use the **identical endpoint pattern**
 and the **identical request body**. Only the `conversationId` differs.
 
-### Request
+### Request — plain text
 
 ```
 POST {chatService}/v1/users/ME/conversations/{conversationId}/messages
@@ -451,8 +454,56 @@ Content-Type: application/json
 
 | Body field | Type | Description |
 |---|---|---|
-| `content` | string | The message text. Plain text only in this implementation. |
-| `contenttype` | string | Always `"text"`. Using `"html"` would allow rich formatting. |
+| `content` | string | The message text. |
+| `contenttype` | string | `"text"` for plain messages, `"html"` for rich formatting/mentions (see below). |
+
+### Request — rich text and @mentions
+
+`teamscli/format.py` builds this shape whenever the outgoing text contains
+markdown-lite formatting (`**bold**`, `*italic*`, `__underline__`, `~~strike~~`,
+`` `code` ``) or a resolvable `@name` token:
+
+```json
+{
+  "content": "hi <at id=\"0\">Alice Smith</at> can you <b>check</b> this?",
+  "contenttype": "html",
+  "messagetype": "RichText/Html",
+  "mentions": [
+    {
+      "mentionType": "person",
+      "mri": "8:orgid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "mentionId": 0,
+      "displayName": "Alice Smith"
+    }
+  ]
+}
+```
+
+`contenttype: html` and `messagetype: RichText/Html` are confirmed by inbound
+messages, which are frequently returned in this shape (§6). The `mentions` array
+shape (`mentionType`/`mri`/`mentionId`/`displayName`) follows the general
+Teams/Skype mention convention but has **not been confirmed against a live send**
+— verify the field names against a real response if mentions render incorrectly.
+
+Since there is no roster/people-search endpoint documented for this API,
+`GraphClient.resolve_member()` resolves an `@name` token to an `mri` by scanning
+up to 200 recent messages in the target conversation and matching the sender's
+`imdisplayname`; the raw `from` field of a matching message (format
+`8:orgid:<AAD user GUID>`, see §6) is used directly as the `mri`.
+
+### Request — threaded reply
+
+```
+POST {chatService}/v1/users/ME/conversations/{channelId};messageid={parentMessageId}/messages
+```
+
+Appending `;messageid={parentMessageId}` to the channel's conversation ID targets
+a reply into that message's thread instead of starting a new top-level post. The
+`parentMessageId` is the `id` field of an existing message (returned by the list
+endpoint in §6, and now included in `channels history` / `messages list` output).
+**This addressing convention is inferred, not confirmed** — it has not been
+exercised against a live tenant. Only channel threads support this; 1:1/group
+chats are not threaded in Teams and have no reply-to equivalent.
 
 ### Response
 
@@ -494,7 +545,9 @@ conversations during the `joined_teams()` call by scanning `threadProperties.gro
 {
   "id":          "19:abc123...@thread.v2",
   "displayName": "General",
-  "channelType": "space"
+  "channelType": "space",
+  "privacy":     "standard",
+  "private":     false
 }
 ```
 
@@ -503,6 +556,8 @@ conversations during the `joined_teams()` call by scanning `threadProperties.gro
 | `id` | `conversation.id` |
 | `displayName` | `threadProperties.spaceThreadTopic` (for `space`) or `threadProperties.topic` (for `topic`) |
 | `channelType` | `threadProperties.threadType` — either `"space"` or `"topic"` |
+| `privacy` | `"standard"` / `"private"` / `"shared"`, from `_channel_privacy()` in `graph.py`. **Heuristic and unconfirmed** — checks `privacy`/`membershipType`/`isPrivate` across `threadProperties` and `properties` since no such field is documented for this API; defaults to `"standard"` if none are present. |
+| `private` | `privacy != "standard"` |
 
 ### Chat
 

@@ -36,14 +36,17 @@ Lists all Teams the user is a member of. Output includes display name and team I
 python main.py channels list                    # all channels across all teams
 python main.py channels list <team>             # channels in a specific team
 python main.py channels history <team> <channel> [--limit N]
-python main.py channels send <team> <channel> "<text>"
+python main.py channels send <team> <channel> "<text>" [--reply-to <id>]
 ```
 
 - `channels list` with no argument shows every channel (standard + sub-channels) the user is in, grouped by team.
 - `<team>` and `<channel>` both accept partial display names (case-insensitive) or full IDs.
 - `--limit` / `-n` sets the number of messages to fetch (default: 20).
-- Messages are displayed oldest-first in a table: time | sender | body.
+- Messages are displayed oldest-first in a table: time | sender | body | ID. The ID column is the message ID, used with `--reply-to`.
 - Sub-channels appear with type `topic`; standard channels appear as `space`.
+- `channels list` also shows a **Private** column (`Private`/`Shared`/`No`). Private/shared-channel detection is heuristic — this internal API doesn't document a privacy field the way Graph does, so treat it as best-effort.
+- `--reply-to <message-id>` posts as a threaded reply into an existing message instead of starting a new top-level post. Get the message ID from `channels history`.
+- Message text supports lightweight formatting and mentions — see [Rich Text & Mentions](#rich-text--mentions) below.
 
 ---
 
@@ -69,6 +72,27 @@ python main.py chats send <chat-id> "<text>"
 - `chats list` shows all active chats with their IDs. Other chat commands need the full chat ID (copy from this output).
 - Chat IDs look like: `19:abc123...@thread.v2`
 - `Chat.Read` and `Chat.ReadWrite` do not require admin consent and work in all tenants.
+- Message text supports lightweight formatting and mentions — see [Rich Text & Mentions](#rich-text--mentions) below. There is no `--reply-to` for chats; Teams 1:1/group chats aren't threaded the way channels are.
+
+---
+
+## Rich Text & Mentions
+
+`channels send`, `messages send`, and `chats send` all accept a lightweight markdown-style syntax in `<text>`:
+
+| Syntax | Result |
+|---|---|
+| `**bold**` | **bold** |
+| `*italic*` | *italic* |
+| `__underline__` | underline |
+| `~~strike~~` | ~~strike~~ |
+| `` `code` `` | `code` |
+| `@name` | mention |
+
+- A message with no formatting/mentions is sent unchanged as plain text (`contenttype: text`), matching prior behavior.
+- Any formatting or mention switches the message to `contenttype: html` with the markdown converted to `<b>`/`<i>`/`<u>`/`<s>`/`<code>` tags. Plain text is HTML-escaped first so literal `<`, `>`, `&` display correctly.
+- `@name` is matched case-insensitively as a substring against the display names of people who have **posted recently** in that channel/chat — there is no directory/people-search endpoint in this internal API, so someone who hasn't posted recently can't be mentioned this way. If the name doesn't match exactly one person, the CLI prints a warning and sends `@name` as literal text instead of failing the whole send.
+- Implementation: `teamscli/format.py`.
 
 ---
 
@@ -106,6 +130,12 @@ python main.py chats history 19:abc...@thread.v2 --limit 30
 python main.py chats send 19:abc...@thread.v2 "Got it, thanks"
 ```
 
+**Reply in a channel thread, with formatting and a mention:**
+```
+python main.py channels history "Engineering" "general"
+python main.py channels send "Engineering" "general" "**@alice** can you take a look?" --reply-to 1748556234123456 --write
+```
+
 ---
 
 ## Project Layout
@@ -117,6 +147,7 @@ python main.py chats send 19:abc...@thread.v2 "Got it, thanks"
 | `teamscli/graph.py` | `GraphClient` class — all Graph REST calls using `requests` |
 | `teamscli/display.py` | `rich`-formatted output (tables, HTML stripping) |
 | `teamscli/cli.py` | `click` command groups and argument wiring |
+| `teamscli/format.py` | Markdown-lite → HTML formatting and @mention resolution for outgoing messages |
 
 ---
 

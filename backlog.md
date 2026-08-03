@@ -1,5 +1,44 @@
 # Backlog
 
+## Unverified since last live test
+
+These three features (added to close the "what can this CLI not do vs Teams desktop"
+gap) rely on internal API conventions that aren't documented anywhere and were
+implemented by inference from the rest of this reverse-engineered API, not from a
+live call. They need to be exercised against a real tenant and adjusted if the
+server disagrees:
+
+- **Threaded replies** (`--reply-to` on `channels send` / `messages send`) — targets
+  `POST .../conversations/{channelId};messageid={parentId}/messages`. The
+  `;messageid=` suffix convention is inferred from how Skype/Teams subthreads are
+  addressed elsewhere in this API family; it has not been confirmed against a live
+  send. If it 404s or silently posts as a new top-level message, the addressing
+  scheme needs correcting.
+
+- **@mentions** — sends `contenttype: html` with `<at id="N">Name</at>` in the body
+  and a top-level `mentions: [{mentionType, mri, mentionId, displayName}]` array.
+  This shape matches the general Teams/Skype mention convention, but the exact
+  field names (`mri` vs `id`, `mentionId` vs `id`) are unconfirmed. Resolution
+  itself is also a workaround: there's no roster/people-search endpoint in this
+  API, so `resolve_member()` in `graph.py` scans up to 200 recent messages in the
+  conversation and matches by sender display name — someone who hasn't posted
+  recently can't be mentioned.
+
+- **Private/shared channel detection** (`Private` column in `channels list`) —
+  `_channel_privacy()` in `graph.py` checks several plausible field names
+  (`privacy`, `membershipType`, `isPrivate`) across `threadProperties` and
+  `properties`, since none is documented for this API the way Graph's
+  `channel.membershipType` is. If none of those fields are actually present on
+  private channels in this tenant, every channel will show as "No" regardless of
+  its real privacy setting.
+
+Rich text formatting (`**bold**` etc., `contenttype: html`) is lower-risk — the
+`contenttype: html` / `messagetype: RichText/Html` shape is already confirmed by
+the "Send a Message" section of TEAMS_API_SPEC.md and by inbound messages, which
+are frequently `RichText/Html` already.
+
+---
+
 ## Known issues / outstanding
 
 - **`chats list` shows no member names** — `graph.py:chats()` always returns `members: []`. The display function falls back to topic or `(no topic)`, making it hard to identify who a conversation is with. The conversations endpoint doesn't include participant names; a separate call per chat would be needed to resolve them.
@@ -31,8 +70,6 @@
 - **`--version` flag** — Print the CLI version and exit.
 
 ### Functionality
-
-- **Reply to a channel message thread** — `messages reply <team> <channel> <message-id> "<text>"` to post into an existing thread rather than starting a new one.
 
 - **Message search** — `messages search <team> <channel> "<query>"` or `chats search <chat-id> "<query>"`.
 

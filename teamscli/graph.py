@@ -25,10 +25,31 @@ def _normalize_message(m: dict) -> dict:
     """Convert Teams internal message shape to the format display.py expects."""
     sender = m.get("imdisplayname") or "System"
     return {
+        "id": m.get("id") or m.get("clientmessageid", ""),
         "createdDateTime": m.get("composetime") or m.get("originalarrivaltime", ""),
         "from": {"user": {"displayName": sender}},
         "body": {"content": m.get("content", "")},
     }
+
+
+def _channel_privacy(tp: dict, props: dict) -> str:
+    """Best-effort privacy classification for a channel.
+
+    The internal API does not document a privacy field the way Graph's
+    `channel.membershipType` does. This checks the field names/values seen in
+    Graph and in other reverse-engineered Teams clients (`privacy`,
+    `membershipType`, `isPrivate`) across both threadProperties and
+    properties, and falls back to "standard" (Graph's own default) if none
+    are present. Treat this as a heuristic, not a guarantee.
+    """
+    for src in (tp, props):
+        for key in ("privacy", "membershipType", "channelType"):
+            val = src.get(key)
+            if isinstance(val, str) and val.lower() in ("private", "shared"):
+                return val.lower()
+        if src.get("isPrivate") in (True, "true", "True"):
+            return "private"
+    return "standard"
 
 
 class GraphClient:
@@ -45,6 +66,7 @@ class GraphClient:
             "Content-Type": "application/json",
         })
         self._convs_cache = None  # lazily loaded; shared across teams/channels/chats calls
+        self._roster_cache = {}   # conversation_id -> {displayName: mri}, built lazily for @mentions
 
     def _get(self, url: str, params: dict = None):
         resp = self._s.get(url, params=params)
@@ -166,11 +188,15 @@ class GraphClient:
                 continue
             if tp.get("groupId") != team_id:
                 continue
+            props = c.get("properties") or {}
             name = tp.get("spaceThreadTopic") or tp.get("topic") or c["id"][:20]
+            privacy = _channel_privacy(tp, props)
             chans.append({
                 "id": c["id"],
                 "displayName": name,
                 "channelType": tp.get("threadType"),
+                "privacy": privacy,
+                "private": privacy != "standard",
             })
         return chans
 
@@ -185,13 +211,17 @@ class GraphClient:
             group_id = tp.get("groupId", "")
             if not group_id:
                 continue
+            props = c.get("properties") or {}
             name = tp.get("spaceThreadTopic") or tp.get("topic") or c["id"][:20]
+            privacy = _channel_privacy(tp, props)
             chans.append({
                 "id": c["id"],
                 "displayName": name,
                 "teamId": group_id,
                 "teamName": teams.get(group_id, group_id),
                 "channelType": tp.get("threadType"),
+                "privacy": privacy,
+                "private": privacy != "standard",
             })
         return chans
 
@@ -211,19 +241,63 @@ class GraphClient:
 
     # ── Channel messages ──────────────────────────────────────────────────────
 
-    def channel_messages(self, team_id: str, channel_id: str, limit: int = 20) -> list:
+    def _raw_messages(self, conversation_id: str, limit: int = 20) -> list:
         data = self._get(
-            f"{self._msg_host}/v1/users/ME/conversations/{channel_id}/messages",
+            f"{self._msg_host}/v1/users/ME/conversations/{conversation_id}/messages",
             params={"pageSize": limit},
         )
-        msgs = data.get("messages") or data.get("value", [])
+        return data.get("messages") or data.get("value", [])
+
+    def channel_messages(self, team_id: str, channel_id: str, limit: int = 20) -> list:
+        msgs = self._raw_messages(channel_id, limit=limit)
         return [_normalize_message(m) for m in reversed(msgs[-limit:])]
 
-    def send_channel_message(self, team_id: str, channel_id: str, text: str) -> dict:
+    def send_channel_message(self, team_id: str, channel_id: str, text: str,
+                              reply_to: str = None, contenttype: str = "text",
+                              messagetype: str = None, mentions: list = None) -> dict:
+        """Post a message to a channel, or reply into an existing thread.
+
+        `reply_to` is the `id` of a top-level message in the channel (as shown
+        by `channels history`). Threaded replies target
+        `{channel_id};messageid={reply_to}` — this convention is not documented
+        for this internal API but matches how Teams desktop addresses
+        sub-threads; verify against a live tenant.
+        """
+        target = f"{channel_id};messageid={reply_to}" if reply_to else channel_id
+        body = {"content": text, "contenttype": contenttype}
+        if messagetype:
+            body["messagetype"] = messagetype
+        if mentions:
+            body["mentions"] = mentions
         return self._post(
-            f"{self._msg_host}/v1/users/ME/conversations/{channel_id}/messages",
-            {"content": text, "contenttype": "text"},
+            f"{self._msg_host}/v1/users/ME/conversations/{target}/messages",
+            body,
         )
+
+    def resolve_member(self, conversation_id: str, name: str) -> dict:
+        """Best-effort @mention resolution.
+
+        There is no roster/people-search endpoint documented for this
+        internal API, so this scans recent message senders in the
+        conversation and matches by display name. A user must have posted
+        recently to be resolvable this way. Returns None if there is no
+        match or the match is ambiguous.
+        """
+        cache = self._roster_cache.get(conversation_id)
+        if cache is None:
+            cache = {}
+            for m in self._raw_messages(conversation_id, limit=200):
+                sender = m.get("imdisplayname")
+                mri = m.get("from")
+                if sender and mri and sender not in cache:
+                    cache[sender] = mri
+            self._roster_cache[conversation_id] = cache
+        lower = name.lower()
+        matches = [(dn, mri) for dn, mri in cache.items() if lower in dn.lower()]
+        if len(matches) == 1:
+            dn, mri = matches[0]
+            return {"mri": mri, "displayName": dn}
+        return None
 
     # ── Chats ─────────────────────────────────────────────────────────────────
 
@@ -242,17 +316,19 @@ class GraphClient:
         return result
 
     def chat_messages(self, chat_id: str, limit: int = 20) -> list:
-        data = self._get(
-            f"{self._msg_host}/v1/users/ME/conversations/{chat_id}/messages",
-            params={"pageSize": limit},
-        )
-        msgs = data.get("messages", [])
+        msgs = self._raw_messages(chat_id, limit=limit)
         return [_normalize_message(m) for m in reversed(msgs[-limit:])]
 
-    def send_chat_message(self, chat_id: str, text: str) -> dict:
+    def send_chat_message(self, chat_id: str, text: str, contenttype: str = "text",
+                           messagetype: str = None, mentions: list = None) -> dict:
+        body = {"content": text, "contenttype": contenttype}
+        if messagetype:
+            body["messagetype"] = messagetype
+        if mentions:
+            body["mentions"] = mentions
         return self._post(
             f"{self._msg_host}/v1/users/ME/conversations/{chat_id}/messages",
-            {"content": text, "contenttype": "text"},
+            body,
         )
 
     # ── Activity summary ──────────────────────────────────────────────────────
